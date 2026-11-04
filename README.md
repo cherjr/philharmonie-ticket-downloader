@@ -17,7 +17,7 @@ saved earlier stay untouched.
 
 ## Setup (once)
 
-1. Install the dependencies:
+1. Install the dependencies (Playwright, pypdf, python-dotenv):
 
    ```powershell
    python -m pip install --user -r requirements.txt
@@ -77,14 +77,17 @@ downloads that did not work.
 
 ```text
 pdfs\
-  2026-11-05_20-00_Philharmonie_Orchestre-de-Paris-Symphonie-n°5_10000000001.pdf
-  2027-01-24_16-30_Philharmonie_Quatuor-Example_10000000002.pdf
+  2026-11-05_20-00_Philharmonie_Orchestre-de-Paris-Symphonie-n°5_Marie-DUPONT_10000000001.pdf
+  2027-01-24_16-30_Philharmonie_Quatuor-Example_Jean-MARTIN_10000000002.pdf
 ```
 
-Filename: `<event date>_<start time>_Philharmonie_<event title>_<ticket number>.pdf`
+Filename: `<event date>_<start time>_Philharmonie_<event title>_<holder>_<ticket number>.pdf`
 
 - The date is `YYYY-MM-DD` and the time `HH-MM`, as shown on the ticket.
 - The event title is shortened to 60 characters.
+- The holder is the name on the ticket as `First-LAST`. It comes from the
+  "Mon billet" link. Some links have no name; then the script reads it from
+  the downloaded PDF. If no name is found, the filename has no holder part.
 - The ticket number is the "Billet" number on the ticket. Each PDF is one
   ticket (one seat), so an order with several seats gives several PDFs.
 
@@ -123,7 +126,8 @@ All settings are in `.env`. The defaults come from `.env.example`.
   your account), and reads your account number from that link.
 - Reads all pages of the "Mes billets" list the way the page itself does.
 - Downloads each new ticket through its "Mon billet" link with the browser's
-  login, and saves it only if the content starts with `%PDF`.
+  login, and saves it only if the content starts with `%PDF`. If the link has
+  no holder name, it reads the name from the PDF text with pypdf.
 - Writes each file in a mode that never overwrites an existing file.
 
 ## Troubleshooting
@@ -177,4 +181,4 @@ python -m unittest tests/test_extract_ticket_data.py
 ```
 
 The tests use synthetic data only. Playwright is stubbed, so they do not need
-Chrome or a Philharmonie login.
+Chrome or a Philharmonie login. They do not need pypdf either.

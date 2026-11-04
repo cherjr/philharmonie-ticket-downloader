@@ -25,8 +25,11 @@ from download_philharmonie import (
     existing_ticket_numbers,
     extract_ticket_number,
     extract_tickets,
+    holder_from_link,
+    holder_from_pdf_text,
     is_already_saved,
     login_state,
+    normalize_holder,
     numbers_in_filename,
     parse_ticket_cards,
     short_title,
@@ -135,11 +138,13 @@ class ExtractTicketsTest(unittest.TestCase):
             [t["filename"] for t in tickets],
             [
                 "2026-11-05_20-00_Philharmonie_Orchestre-Synthétique-Jane-Example_10000000001.pdf",
-                "2027-01-24_16-30_Philharmonie_Quatuor-&-Amis_10000000002.pdf",
+                "2027-01-24_16-30_Philharmonie_Quatuor-&-Amis_Jane-EXAMPLE_10000000002.pdf",
             ],
         )
         self.assertEqual([t["ticket_number"] for t in tickets], ["10000000001", "10000000002"])
+        self.assertEqual([t["holder"] for t in tickets], ["", "Jane-EXAMPLE"])
         self.assertEqual(tickets[0]["date"], date(2026, 11, 5))
+        self.assertEqual(tickets[1]["time"], "16-30")
 
 
 class TicketNumberTest(unittest.TestCase):
@@ -153,6 +158,51 @@ class TicketNumberTest(unittest.TestCase):
     def test_missing_number_returns_none(self):
         self.assertIsNone(extract_ticket_number(f"{PDF_BASE}ticket-05-11-2026.pdf?id=10000000000001"))
         self.assertIsNone(extract_ticket_number(""))
+
+
+class HolderTest(unittest.TestCase):
+    def test_holder_is_between_the_date_and_the_ticket_number(self):
+        self.assertEqual(holder_from_link(pdf_url("ticket-05-11-2026-Marie-DUPONT-10000000001.pdf")), "Marie-DUPONT")
+        self.assertEqual(
+            holder_from_link(pdf_url("ticket-05-11-2026-Jean-Paul-MARTIN-10000000001.pdf")),
+            "Jean-Paul-MARTIN",
+        )
+
+    def test_link_without_holder(self):
+        self.assertEqual(holder_from_link(pdf_url("ticket-05-11-2026---10000000001.pdf")), "")
+        self.assertEqual(holder_from_link(pdf_url("ticket-05-11-2026-10000000001.pdf")), "")
+        self.assertEqual(holder_from_link(""), "")
+
+    def test_normalize_puts_the_uppercase_last_name_last(self):
+        self.assertEqual(normalize_holder("DUPONT Marie"), "Marie-DUPONT")
+        self.assertEqual(normalize_holder("MARTIN LEROY Jean Paul"), "Jean-Paul-MARTIN-LEROY")
+        self.assertEqual(normalize_holder("Marie DUPONT"), "Marie-DUPONT")
+        self.assertEqual(normalize_holder(""), "")
+
+    def test_holder_line_is_before_the_first_categorie_line(self):
+        text = "\n".join(
+            [
+                "PHILHARMONIE DE PARIS",
+                "Orchestre Synthétique",
+                "  DUPONT MariePlaceContrôle Etage Porte  ",
+                "",
+                "Catégorie 2 Plein tarif",
+                "Catégorie 2",
+            ]
+        )
+
+        self.assertEqual(holder_from_pdf_text(text), "Marie-DUPONT")
+
+    def test_holder_line_with_other_header_spellings(self):
+        self.assertEqual(holder_from_pdf_text("MARTIN JeanPlace Contrôle Étage Porte\nCatégorie 1"), "Jean-MARTIN")
+        self.assertEqual(holder_from_pdf_text("MARTIN Jean\nCatégorie 1"), "Jean-MARTIN")
+        self.assertEqual(holder_from_pdf_text("Dupont MariePlaceContrôle Etage Porte\nCatégorie 1"), "Marie-Dupont")
+
+    def test_pdf_text_without_holder(self):
+        self.assertEqual(holder_from_pdf_text("DUPONT Marie\nPlace 12"), "")
+        self.assertEqual(holder_from_pdf_text("Catégorie 1\nDUPONT Marie"), "")
+        self.assertEqual(holder_from_pdf_text("PlaceContrôle Etage Porte\nCatégorie 1"), "")
+        self.assertEqual(holder_from_pdf_text(""), "")
 
 
 class DateTimeTest(unittest.TestCase):
@@ -186,8 +236,24 @@ class FilenameTest(unittest.TestCase):
             "2026-11-05_Philharmonie_Récital_10000000001.pdf",
         )
 
+    def test_filename_with_holder(self):
+        self.assertEqual(
+            ticket_filename(date(2026, 11, 5), "20-00", "Récital", "10000000001", "Marie-DUPONT"),
+            "2026-11-05_20-00_Philharmonie_Récital_Marie-DUPONT_10000000001.pdf",
+        )
+        self.assertEqual(
+            ticket_filename(date(2026, 11, 5), "20-00", "Récital", "10000000001", ""),
+            "2026-11-05_20-00_Philharmonie_Récital_10000000001.pdf",
+        )
+
     def test_long_title_keeps_the_ticket_number(self):
         name = ticket_filename(date(2026, 11, 5), "20-00", "Mot " * 100, "10000000001")
+
+        self.assertTrue(name.endswith("_10000000001.pdf"))
+        self.assertLessEqual(len(name), 180)
+
+    def test_long_title_and_holder_keep_the_ticket_number(self):
+        name = ticket_filename(date(2026, 11, 5), "20-00", "Mot " * 100, "10000000001", "Marie-" * 50 + "DUPONT")
 
         self.assertTrue(name.endswith("_10000000001.pdf"))
         self.assertLessEqual(len(name), 180)

@@ -1,4 +1,5 @@
 import asyncio
+import io
 import os
 import re
 import subprocess
@@ -214,6 +215,79 @@ def extract_ticket_number(pdf_url: str):
     return match.group(1) if match else None
 
 
+def holder_from_link(pdf_url: str) -> str:
+    """
+    The ticket holder is the part of the PDF filename between the date and
+    the ticket number, already as "First-LAST":
+      .../ticket-05-11-2026-Jane-DOE-12345678901.pdf -> "Jane-DOE"
+      .../ticket-05-11-2026---12345678901.pdf        -> ""
+    Returns "" if the link has no holder.
+    """
+    filename = urlparse(pdf_url or "").path.rsplit("/", 1)[-1]
+    match = re.search(r"\d{2}-\d{2}-\d{4}-(.*)-\d{8,}\.pdf$", filename, re.IGNORECASE)
+    return unquote(match.group(1)).strip("-") if match else ""
+
+
+def normalize_holder(name: str) -> str:
+    """
+    "DUPONT Marie" -> "Marie-DUPONT": first names first, then the last name
+    (the all-uppercase words), joined by "-".
+    """
+    words = (name or "").split()
+    first_names = [word for word in words if not word.isupper()]
+    last_names = [word for word in words if word.isupper()]
+    return "-".join(first_names + last_names)
+
+
+# Column headers that the PDF text glues to the end of the holder line.
+PDF_HEADERS_RE = re.compile(
+    r"\s*(?:Place|Contrôle|Etage|Étage|Porte)(?:\s*(?:Place|Contrôle|Etage|Étage|Porte))*\s*$"
+)
+
+
+def holder_from_pdf_text(text: str) -> str:
+    """
+    In the PDF text, the holder line comes just before the first line with
+    "Catégorie", as "<LAST> <First>" followed by column headers:
+      DUPONT MariePlaceContrôle Etage Porte -> "Marie-DUPONT"
+    Returns "" if there is no such line.
+    """
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+    for i, line in enumerate(lines):
+        if "Catégorie" in line:
+            if i == 0:
+                return ""
+
+            words = PDF_HEADERS_RE.sub("", lines[i - 1]).split()
+
+            # Without an all-uppercase last name, rely on the PDF order:
+            # "Dupont Marie" -> "Marie-Dupont".
+            if len(words) == 2 and not any(word.isupper() for word in words):
+                words.reverse()
+
+            return normalize_holder(" ".join(words))
+
+    return ""
+
+
+def holder_from_pdf(body: bytes) -> str:
+    """
+    Reads the ticket holder from the PDF content. Returns "" if the PDF text
+    cannot be read or has no holder.
+    """
+    # Imported here so that the tests do not need pypdf.
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(io.BytesIO(body))
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    except Exception:
+        return ""
+
+    return holder_from_pdf_text(text)
+
+
 def event_day(pdf_url: str):
     """
     The PDF filename starts with the event date as DD-MM-YYYY.
@@ -245,17 +319,26 @@ def event_time(text: str) -> str:
     return f"{int(match.group(1)):02d}-{match.group(2) or '00'}"
 
 
-def ticket_filename(day, time_part: str, title: str, ticket_number: str) -> str:
+def ticket_filename(day, time_part: str, title: str, ticket_number: str, holder: str = "") -> str:
     """
-    Returns "YYYY-MM-DD_HH-MM_Philharmonie_<short title>_<ticket number>.pdf".
-    The time part is left out if the time is unknown.
+    Returns
+    "YYYY-MM-DD_HH-MM_Philharmonie_<short title>_<holder>_<ticket number>.pdf".
+    The time part is left out if the time is unknown, the holder part if the
+    holder is unknown.
     """
     parts = [day.isoformat() if day else "unknown-date"]
 
     if time_part:
         parts.append(time_part)
 
-    parts += ["Philharmonie", short_title(title), ticket_number]
+    parts += ["Philharmonie", short_title(title)]
+
+    if holder:
+        # Cut so that a long name never pushes the ticket number past the
+        # 180 character limit of safe_filename.
+        parts.append(holder[:40])
+
+    parts.append(ticket_number)
     return safe_filename("_".join(parts) + ".pdf")
 
 
@@ -342,8 +425,9 @@ def parse_ticket_cards(html: str) -> list:
 def extract_tickets(html: str) -> list:
     """
     Returns one dict per ticket card that has a PDF link, with filename like:
-      2026-11-05_20-00_Philharmonie_Orchestre-de-Paris_12345678901.pdf
-    "ticket_number" is None if the PDF link has no ticket number.
+      2026-11-05_20-00_Philharmonie_Orchestre-de-Paris_Jane-DOE_12345678901.pdf
+    "ticket_number" is None if the PDF link has no ticket number. "holder" is
+    "" if the PDF link has no holder; the filename then has no holder part.
     """
     tickets = []
 
@@ -354,14 +438,17 @@ def extract_tickets(html: str) -> list:
         number = extract_ticket_number(card["pdf_url"])
         day = event_day(card["pdf_url"])
         time_part = event_time(card["time"])
+        holder = holder_from_link(card["pdf_url"])
 
         tickets.append(
             {
                 "ticket_number": number,
                 "date": day,
+                "time": time_part,
                 "title": card["title"],
+                "holder": holder,
                 "pdf_url": card["pdf_url"],
-                "filename": ticket_filename(day, time_part, card["title"], number or "unknown-number"),
+                "filename": ticket_filename(day, time_part, card["title"], number or "unknown-number", holder),
             }
         )
 
@@ -578,7 +665,10 @@ async def list_tickets(page, account_id: str) -> tuple:
     return tickets, None
 
 
-async def download_ticket_pdf(context, ticket: dict, target_path: Path) -> bool:
+async def download_ticket_pdf(context, ticket: dict):
+    """
+    Returns the PDF content, or None if the response is not a PDF.
+    """
     # The context request uses the browser's cookies, including the
     # billetterie session created by the site login.
     response = await context.request.get(ticket["pdf_url"], timeout=PAGE_TIMEOUT_MS)
@@ -586,20 +676,23 @@ async def download_ticket_pdf(context, ticket: dict, target_path: Path) -> bool:
 
     if not response.ok or "pdf" not in content_type.lower():
         print(f"Not a PDF response (status {response.status}, content-type {content_type}).")
-        return False
+        return None
 
     body = await response.body()
 
     if not body.startswith(b"%PDF"):
         print("Response does not start with %PDF, not saving.")
-        return False
+        return None
 
+    return body
+
+
+def save_pdf(body: bytes, target_path: Path) -> None:
     # "xb" never overwrites an existing file.
     with open(target_path, "xb") as pdf_file:
         pdf_file.write(body)
 
     print(f"Saved PDF: {target_path}")
-    return True
 
 
 async def main():
@@ -678,10 +771,17 @@ async def main():
                     skipped += 1
                     continue
 
-                target_path = OUT_DIR / ticket["filename"]
-
                 try:
-                    ok = await download_ticket_pdf(context, ticket, target_path)
+                    body = await download_ticket_pdf(context, ticket)
+                    ok = body is not None
+
+                    if ok:
+                        # Some links have no holder; then it is read from the PDF.
+                        holder = ticket["holder"] or holder_from_pdf(body)
+                        filename = ticket_filename(
+                            ticket["date"], ticket["time"], ticket["title"], ticket["ticket_number"], holder
+                        )
+                        save_pdf(body, OUT_DIR / filename)
                 except Exception as error:
                     print(f"Download error: {error}")
                     ok = False
