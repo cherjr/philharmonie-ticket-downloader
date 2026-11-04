@@ -36,7 +36,7 @@ saved earlier stay untouched.
    `pdfs` in the project folder). For example:
 
    ```dotenv
-   OUT_DIR=C:\Users\cherjr\Dropbox\tickets
+   OUT_DIR=C:\Users\me\Dropbox\tickets
    ```
 
 The script uses its own Chrome profile in `.chrome-profile` (an automation
@@ -52,8 +52,7 @@ that profile, and your normal Chrome stays untouched.
    ```
 
 2. A Chrome automation window opens on the Philharmonie login page.
-3. Log in if the site asks you to. Tick "Rester connecté" and let Chrome save
-   the password.
+3. Log in if the site asks you to, and let Chrome save the password.
 4. The script continues by itself once you are logged in and prints
    `Logged in.`
 5. Wait for the summary. If the script started Chrome, it closes it.
@@ -143,18 +142,23 @@ CDP_PORT=9227
 CDP_URL=http://localhost:9227
 ```
 
-Do not use 9222 or 9225: other downloaders use them. If no window
-opens and there is no such message, check `CHROME_PATH`.
+Do not use 9222 or 9225: the Monoprix and EDF downloaders use them. If no
+window opens and there is no such message, check `CHROME_PATH`.
 
 **The site asks for the password every time.**
-Tick "Rester connecté" when you log in. In the automation Chrome, open
-`chrome://settings/onStartup` and choose "Continue where you left off". Also
-let Chrome save the password.
+If the login form offers to stay logged in, use it. In the automation Chrome,
+open `chrome://settings/onStartup` and choose "Continue where you left off".
+Also let Chrome save the password.
 
 **`Not logged in after 300 seconds.`**
 Run again and log in in the Chrome window, or increase
 `LOGIN_TIMEOUT_SECONDS`. On a slow connection, also increase
 `PAGE_TIMEOUT_MS` (for example `150000`).
+
+**`Found 0 tickets` and `Could not read the whole ticket list (status 200).`**
+The site session has expired although the page still looks logged in (the
+list request is sent to the site's auto-login page). In the Chrome window,
+reload the page (F5), log in if asked, then run again.
 
 **Some downloads fail (`Failed` is not 0).**
 Run again: existing files are skipped. If you see `Not a PDF response`, the
