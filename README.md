@@ -135,14 +135,7 @@ All settings are in `.env`. The defaults come from `.env.example`.
 Another browser already listens on the debug port. Then the script prints
 `Chrome DevTools already available at http://localhost:9226` and connects to
 that browser instead (its tabs are left alone). Stop the script (Ctrl+C),
-then set a free port in `.env`, for example:
-
-```dotenv
-CDP_PORT=9227
-CDP_URL=http://localhost:9227
-```
-
-Do not use 9222 or 9225: the Monoprix and EDF downloaders use them. If no
+then set `CDP_PORT` and `CDP_URL` in `.env` to a free port. If no
 window opens and there is no such message, check `CHROME_PATH`.
 
 **The site asks for the password every time.**
